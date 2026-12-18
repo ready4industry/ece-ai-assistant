@@ -20,6 +20,7 @@ interface Message {
   topic?:        string | null;
   isProbe?:      boolean;
   probeId?:      string | null;
+  walkthrough?:  string | null;
 }
 
 export default function AssistantPage() {
@@ -46,7 +47,7 @@ export default function AssistantPage() {
   const setPendingProbeId = (id: string | null) =>
     setAllProbeIds(prev => ({ ...prev, [tabKey]: id }));
 
-  const sendQuery = useCallback(async (queryText: string, probeAnswer?: string) => {
+  const sendQuery = useCallback(async (queryText: string, probeAnswer?: string, walkthrough?: string | null) => {
     if (loading || !queryText.trim()) return;
     if (!user) {
       router.push('/login');
@@ -54,7 +55,7 @@ export default function AssistantPage() {
     }
 
     setLoading(true);
-    appendMessage({ role: 'user', text: probeAnswer ? `[Probe answer] ${probeAnswer}` : queryText });
+    appendMessage({ role: 'user', text: probeAnswer ?? queryText });
 
     try {
       const token   = await user.getIdToken();
@@ -70,6 +71,7 @@ export default function AssistantPage() {
           subject,
           session_id: sessionId,
           probe_answer: probeAnswer ?? null,
+          walkthrough:  walkthrough ?? null,
         }),
       });
 
@@ -88,6 +90,7 @@ export default function AssistantPage() {
           isProbe:      true,
           queryId:      data.query_id,
           probeId:      data.probe_id,
+          walkthrough:  data.walkthrough,
           topic:        data.topic,
         });
       } else {
@@ -109,9 +112,9 @@ export default function AssistantPage() {
     }
   }, [user, loading, mode, year, controller, sessionId]);
 
-  function handleProbeAnswer(answer: string) {
+  function handleProbeAnswer(answer: string, walkthrough?: string | null) {
     const lastUserMsg = [...messages].reverse().find(m => m.role === 'user')?.text ?? query;
-    sendQuery(lastUserMsg, answer);
+    sendQuery(lastUserMsg, answer, walkthrough);
   }
 
   return (
@@ -184,7 +187,7 @@ export default function AssistantPage() {
                       releaseLevel={msg.releaseLevel}
                       topic={msg.topic}
                       probeText={msg.isProbe ? msg.text : null}
-                      onProbeAnswer={msg.isProbe ? handleProbeAnswer : undefined}
+                      onProbeAnswer={msg.isProbe ? (answer: string) => handleProbeAnswer(answer, msg.walkthrough) : undefined}
                     />
                   </div>
                 )}

@@ -41,7 +41,7 @@ export function OutputPanel({
           <span className="text-base">🧠</span>
           <h4 className="text-sm font-bold text-[#005344] uppercase tracking-wide">Knowledge Check · Socratic Probe</h4>
         </div>
-        <p className="text-sm text-on-surface mb-4 pl-2 font-medium leading-relaxed">{probeText}</p>
+        <p className="text-sm text-on-surface mb-4 pl-2 font-medium leading-relaxed whitespace-pre-line">{probeText}</p>
         <div className="flex gap-2 pl-2">
           <input
             type="text"

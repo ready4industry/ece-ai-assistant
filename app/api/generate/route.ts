@@ -15,6 +15,8 @@ import { extractAndVerifyMisconception } from '@/lib/misconception-extractor';
 import { logger, persistError } from '@/lib/logger';
 import { isInSyllabus, outOfScopeMessage, scopeInstruction } from '@/lib/syllabus-scope';
 import { getYearTopics }   from '@/lib/syllabus-topics';
+import { isWalkthroughQuestion } from '@/lib/walkthrough';
+import { readWalkthrough, beginWalkthrough, continueWalkthrough } from '@/lib/walkthrough-handler';
 import type { GenerateRequest } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
@@ -63,6 +65,15 @@ export async function POST(req: NextRequest) {
   userYear = year as 1 | 2 | 3 | 4;
   const sessionId = session_id ?? `${userId}-${Date.now()}`;
 
+  // ── Reply inside a step-by-step walkthrough (question and year come from the signed token) ──
+  if (body.walkthrough) {
+    const state = readWalkthrough(body.walkthrough, userId);
+    if (!state || !probe_answer) {
+      return NextResponse.json({ error: 'This walkthrough is no longer valid. Please ask your question again.' }, { status: 400 });
+    }
+    return continueWalkthrough(state, probe_answer, await getYearTopics(state.year), requestId);
+  }
+
   // ── Syllabus boundary: refuse before any AI call or DB write ─────────────────
   const yearTopics = await getYearTopics(userYear);
   if (!isInSyllabus(query, yearTopics)) {
@@ -82,6 +93,11 @@ export async function POST(req: NextRequest) {
     .single();
 
   const dbUserId = dbUser?.id ?? null;
+
+  // ── Concept and derivation questions are taught step by step ──────────────────
+  if (isWalkthroughQuestion(mode, query)) {
+    return beginWalkthrough({ uid: userId, dbUserId, year: userYear, question: query, topics: yearTopics, sessionId, requestId });
+  }
 
   // ── L1-L4 Prompt engine ───────────────────────────────────────────────────────
   logger.log({ request_id: requestId, stage: 'prompt_engine', status: 'success', details: { step: 'building_packet' } });

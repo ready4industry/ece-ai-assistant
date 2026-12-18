@@ -92,6 +92,7 @@ export interface GenerateRequest {
   year:          YearOfStudy;          // matches what frontend sends
   session_id?:   string;
   probe_answer?: string | null;
+  walkthrough?:  string | null;        // signed step-by-step state
 }
 
 export interface GenerateResponse {
