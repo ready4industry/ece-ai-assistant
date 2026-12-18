@@ -41,3 +41,6 @@ yarn-error.log*
 # Test artifacts
 coverage/
 .nyc_output/
+
+# Demo recordings / media
+demo/

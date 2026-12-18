@@ -1,10 +1,8 @@
 // /lib/misconception-extractor.ts — B6: Constitutional AI misconception extraction
-// Primary: Cerebras gpt-oss-120b (Y1-2) / SambaNova DeepSeek-V3.1 (Y3-4)
-// Constitutional check: Groq llama-3.1-8b-instant
+// Primary: Groq qwen/qwen3.8-27b (Y1-2) / Groq openai/gpt-oss-120b (Y3-4)
+// Constitutional check: Groq qwen/qwen3.8-27b
 
 import Groq from 'groq-sdk';
-import Cerebras from '@cerebras/cerebras_cloud_sdk';
-import OpenAI from 'openai';
 import { MODELS } from './ai-router';
 import { supabase } from './supabase';
 import { logger, persistError } from './logger';
@@ -44,39 +42,23 @@ If there is no clear misconception (student is genuinely confused, or answer is 
 Return ONLY the misconception sentence or "none".`;
 
   let misconceptionDraft: string | null = null;
+  const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
 
   try {
-    if (yearOfStudy <= 2) {
-      // Y1-2: Cerebras gpt-oss-120b
-      const client = new Cerebras({ apiKey: process.env.CEREBRAS_API_KEY! });
-      const res = await (client.chat.completions.create as Function)({
-        model:       MODELS.cerebras,
-        messages:    [{ role: 'user', content: extractionPrompt }],
-        max_tokens:  100,
-        temperature: 0.1,
-      });
-      misconceptionDraft = (res as { choices: { message: { content: string } }[] })
-        .choices[0]?.message?.content?.trim() ?? null;
-    } else {
-      // Y3-4: SambaNova DeepSeek-V3.1
-      const client = new OpenAI({
-        baseURL: 'https://api.sambanova.ai/v1',
-        apiKey:  process.env.SAMBANOVA_API_KEY!,
-      });
-      const res = await client.chat.completions.create({
-        model:       MODELS.sn_research,
-        messages:    [{ role: 'user', content: extractionPrompt }],
-        max_tokens:  100,
-        temperature: 0.1,
-      });
-      misconceptionDraft = res.choices[0]?.message?.content?.trim() ?? null;
-    }
+    const extractModel = yearOfStudy <= 2 ? MODELS.groq_qwen : MODELS.groq_120b;
+    const res = await groq.chat.completions.create({
+      model:       extractModel,
+      messages:    [{ role: 'user', content: extractionPrompt }],
+      max_tokens:  yearOfStudy <= 2 ? 150 : 400,
+      temperature: 0.1,
+    });
+    misconceptionDraft = res.choices[0]?.message?.content?.trim() ?? null;
 
     logger.log({
       request_id: requestId,
       stage:      'misconception_extraction',
       status:     'success',
-      details:    { step: 'draft_extracted', draft: misconceptionDraft, year: yearOfStudy },
+      details:    { step: 'draft_extracted', draft: misconceptionDraft, year: yearOfStudy, model: extractModel },
     });
   } catch (err) {
     logger.failure(requestId, 'misconception_extraction', err, { step: 'extraction_failed' });
@@ -108,11 +90,10 @@ Rules:
   let confidence = 0;
 
   try {
-    const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
     const res  = await groq.chat.completions.create({
-      model:           MODELS.groq_8b,
+      model:           MODELS.groq_qwen,
       messages:        [{ role: 'user', content: constitutionalPrompt }],
-      max_tokens:      120,
+      max_tokens:      160,
       temperature:     0,
       response_format: { type: 'json_object' },
     });

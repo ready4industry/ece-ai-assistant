@@ -89,12 +89,12 @@ ${Object.entries(progressionData).map(([t, s]) => `${t}: ${s}`).join('\n')}`;
   const branchResults = await Promise.allSettled(
     branchPrompts.map(async ({ strategy, systemMsg, constraint }) => {
       const res = await groq.chat.completions.create({
-        model:       MODELS.groq_120b,
+        model:       MODELS.groq_qwen,
         messages: [
           { role: 'system', content: systemMsg },
           { role: 'user',   content: `Student context:\n${studentContext}\n\nConstraint: ${constraint}\n\nReturn a JSON object with fields: strategy, description, steps (array of 6 items), timeline.` },
         ],
-        max_tokens:      500,
+        max_tokens:      1000,
         temperature:     0.4,
         response_format: { type: 'json_object' },
       });

@@ -41,19 +41,6 @@ export const ratelimit = {
   }
 };
 
-const SN_KEY = () => `sambanova:daily:${new Date().toISOString().slice(0, 10)}`;
-
-export async function checkSambaNovaBudget(): Promise<boolean> {
-  if (!redis) return true;
-  try {
-    const count = await redis.incr(SN_KEY());
-    if (count === 1) await redis.expire(SN_KEY(), 86400);
-    return count <= 20;
-  } catch {
-    return true;
-  }
-}
-
 const TODAY = () => new Date().toISOString().slice(0, 10);
 
 const PROVIDER_LIMITS: Record<string, { daily_req?: number; daily_tokens?: number }> = {
@@ -62,9 +49,6 @@ const PROVIDER_LIMITS: Record<string, { daily_req?: number; daily_tokens?: numbe
   groq_qwen:     { daily_req: 1000 },
   groq_27b:      { daily_req: 1000 },
   groq_120b:     { daily_req: 1000 },
-  cerebras:      { daily_tokens: 1_000_000 },
-  cerebras_b:    { daily_tokens: 1_000_000 },
-  sambanova_all: { daily_req: 20 },
   gemini_p:      { daily_req: 250 },
   gemini_f:      { daily_req: 250 },
   gemini_lite:   { daily_req: 1000 },
@@ -73,15 +57,11 @@ const PROVIDER_LIMITS: Record<string, { daily_req?: number; daily_tokens?: numbe
 export async function checkProviderBudget(provider: string): Promise<boolean> {
   if (!redis) return true;
   try {
-    const budgetKey = ['sn_verilog', 'sn_research', 'sn_reserve'].includes(provider)
-      ? 'sambanova_all'
-      : provider;
-
-    const limit = PROVIDER_LIMITS[budgetKey];
+    const limit = PROVIDER_LIMITS[provider];
     if (!limit) return true;
 
     if (limit.daily_req !== undefined) {
-      const key = `budget:req:${budgetKey}:${TODAY()}`;
+      const key = `budget:req:${provider}:${TODAY()}`;
       const count = await redis.incr(key);
       if (count === 1) await redis.expire(key, 86400);
       if (count > limit.daily_req) {

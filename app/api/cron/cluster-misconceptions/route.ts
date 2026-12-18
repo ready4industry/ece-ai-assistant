@@ -3,7 +3,7 @@
 // Clusters verified misconceptions using pgvector cosine similarity via match_misconception_cluster()
 
 import { NextRequest, NextResponse } from 'next/server';
-import { GoogleGenerativeAI }        from '@google/generative-ai';
+import { embedText768 }              from '@/lib/embeddings';
 import { supabase }                  from '@/lib/supabase';
 import { logger }                    from '@/lib/logger';
 
@@ -31,17 +31,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ embedded: 0, clustered: 0 });
   }
 
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model  = genAI.getGenerativeModel({ model: 'gemini-embedding-2' });
-
   let embedded  = 0;
   let clustered = 0;
   let failed    = 0;
 
   for (const row of misconceptions) {
     try {
-      const { embedding } = await model.embedContent(row.misconception);
-      const embVec        = embedding.values;
+      const embVec = await embedText768(row.misconception);
 
       // Update the misconception_log row with its embedding
       await supabase.from('misconception_log').update({ embedding: embVec }).eq('id', row.id);

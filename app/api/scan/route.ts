@@ -9,6 +9,8 @@ import { uploadScanImage }  from '@/lib/storage';
 import { callGeminiVision } from '@/lib/ai-router';
 import { buildScanPrompt }  from '@/lib/prompts/scan';
 import { logger, persistError } from '@/lib/logger';
+import { scopeInstruction } from '@/lib/syllabus-scope';
+import { getYearTopics }    from '@/lib/syllabus-topics';
 import type { ScanRequest } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
@@ -106,7 +108,7 @@ export async function POST(req: NextRequest) {
       const result = await callGeminiVision(
         base64,
         imageFile.type,
-        scanPrompt.system,
+        scanPrompt.system + scopeInstruction(year, await getYearTopics(year)),
         scanPrompt.user,
         requestId,
       );

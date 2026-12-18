@@ -4,7 +4,7 @@
 // L3: Socratic engine (pure TypeScript + Redis)
 // L4: PromptPacket assembly
 
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { embedText768 } from '@/lib/embeddings';
 import Groq from 'groq-sdk';
 import { MODELS } from './ai-router';
 import { supabase } from './supabase';
@@ -93,12 +93,10 @@ async function classifyIntent(
 
   // Step B: Gemini Embedding 2 similarity search
   try {
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-    const model = genAI.getGenerativeModel({ model: 'gemini-embedding-2' });
-    const { embedding } = await model.embedContent(raw);
+    const values = await embedText768(raw);
 
     const { data: matches } = await supabase.rpc('match_topic', {
-      query_embedding: embedding.values,
+      query_embedding: values,
       match_year:      year,
       match_threshold: 0.7,
       match_count:     3,
@@ -124,12 +122,12 @@ async function classifyIntent(
   try {
     const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
     const res  = await groq.chat.completions.create({
-      model:           MODELS.groq_8b,
+      model:           MODELS.groq_qwen,
       messages: [
         { role: 'system', content: `Classify this ECE student prompt. Year: ${year}. Return JSON only with fields: intent, topic, complexity (1-10).` },
         { role: 'user',   content: raw },
       ],
-      max_tokens:      80,
+      max_tokens:      120,
       temperature:     0,
       response_format: { type: 'json_object' },
     });
@@ -159,8 +157,7 @@ async function lookupTopicByKeyword(
     const { data } = await supabase
       .from('syllabus_topics')
       .select('topic, topic_slug, complexity, prerequisites, keywords')
-      .eq('year', year)
-      .limit(20);
+      .eq('year', year);
 
     if (!data) return null;
     for (const row of data) {
@@ -370,7 +367,7 @@ function buildFullPacket(args: {
     probe_answer:         null,
     probe_answer_quality: 'none',
     recommended_model:    'groq_70b',
-    fallback_models:      ['cerebras', 'gemini_p'],
+    fallback_models:      ['groq_qwen', 'gemini_p'],
     max_tokens:           2000,
     raw_query:            args.rawQuery,
     session_history:      args.knowledgeCtx,
@@ -406,7 +403,7 @@ function buildMinimalPacket(
     probe_answer:         null,
     probe_answer_quality: 'none',
     recommended_model:    'groq_8b',
-    fallback_models:      ['cerebras', 'gemini_lite'],
+    fallback_models:      ['groq_qwen', 'gemini_lite'],
     max_tokens:           500,
     raw_query:            rawQuery,
     session_history:      '',

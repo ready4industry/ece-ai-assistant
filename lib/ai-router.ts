@@ -1,47 +1,38 @@
 // /lib/ai-router.ts
-// Model strings from Live Model Verification §6 — overrides all other documents.
-// ROUTES from Live Model Verification §7.
+// Verified live working models across Groq and Google Gemini.
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import Groq from 'groq-sdk';
-import Cerebras from '@cerebras/cerebras_cloud_sdk';
-import OpenAI from 'openai';
 import type { AIProvider, QueryMode, RouterResult } from './types';
 import { logger, persistError } from './logger';
 import { checkProviderBudget, trackProviderTokens } from './ratelimit';
 
-// ── Verified model strings (Live Model Verification §6) ────────────────────
+// ── Verified working model strings ───────────────────────────────────────────
 export const MODELS: Record<AIProvider, string> = {
-  groq_70b:    'llama-3.3-70b-versatile',
-  groq_8b:     'llama-3.1-8b-instant',
-  groq_qwen:   'qwen-2.5-32b',
-  groq_27b:    'llama-3.3-70b-versatile',
-  groq_120b:   'llama-3.3-70b-versatile',
-  cerebras:    'llama3.1-70b',
-  cerebras_b:  'llama3.1-70b',
-  sn_verilog:  'Meta-Llama-3.3-70B-Instruct',
-  sn_research: 'Meta-Llama-3.3-70B-Instruct',
-  sn_reserve:  'Meta-Llama-3.3-70B-Instruct',
-  gemini_p:    'gemini-2.0-flash',
-  gemini_f:    'gemini-2.0-flash',
-  gemini_lite: 'gemini-2.0-flash',
+  groq_70b:    'openai/gpt-oss-120b',
+  groq_8b:     'openai/gpt-oss-20b',
+  groq_qwen:   'qwen/qwen3.8-27b',
+  groq_27b:    'qwen/qwen3.8-27b',
+  groq_120b:   'openai/gpt-oss-120b',
+  gemini_p:    'gemini-3.6-flash',
+  gemini_f:    'gemini-3.5-flash',
+  gemini_lite: 'gemini-3.5-flash-lite',
 } as const;
 
-// ── Routes (Live Model Verification §7) ────────────────────────────────────
-// scan mode is NOT here — handled in /api/scan/route.ts
+// ── Routes (scan mode is handled in /api/scan/route.ts) ──────────────────────
 export const ROUTES: Record<QueryMode, AIProvider[]> = {
-  code:     ['groq_70b',    'cerebras',    'gemini_lite'],
-  error:    ['groq_70b',    'groq_qwen',   'cerebras',    'gemini_lite'],
-  concept:  ['groq_8b',     'cerebras',    'gemini_lite'],
-  verilog:  ['sn_verilog',  'groq_70b',    'gemini_p'],
-  project:  ['sn_research', 'groq_120b',   'gemini_p'],
-  research: ['sn_research', 'gemini_p',    'groq_120b'],
+  code:     ['groq_70b',  'groq_qwen', 'gemini_f',    'gemini_lite'],
+  error:    ['groq_70b',  'groq_qwen', 'gemini_f',    'gemini_lite'],
+  concept:  ['groq_8b',   'groq_qwen', 'gemini_lite', 'gemini_f'],
+  verilog:  ['groq_120b', 'gemini_p',  'groq_qwen'],
+  project:  ['gemini_p',  'groq_120b', 'gemini_f'],
+  research: ['gemini_p',  'groq_120b', 'gemini_f'],
 };
 
-// Year 3-4 concept override (Live Model Verification §7 note)
-const CONCEPT_Y34_PROVIDERS: AIProvider[] = ['groq_70b', 'cerebras', 'gemini_p'];
+// Year 3-4 concept override
+const CONCEPT_Y34_PROVIDERS: AIProvider[] = ['groq_70b', 'gemini_p', 'gemini_f'];
 
-// ── Main export ─────────────────────────────────────────────────────────────
+// ── Main export ──────────────────────────────────────────────────────────────
 export async function generate(
   mode:              QueryMode,
   system:            string,
@@ -62,28 +53,18 @@ export async function generate(
   let lastError: Error | null = null;
 
   for (const provider of providers) {
-    // Skip Cerebras for long-context (GapFix Gap 08)
-    if (provider === 'cerebras' || provider === 'cerebras_b') {
-      const estimatedTokens = (system.length + user.length) / 4;
-      if (estimatedTokens > 6000) {
-        logger.fallback(requestId, 'model_call', provider, 'context_too_long_for_cerebras', providers[providers.indexOf(provider) + 1]);
-        continue;
-      }
-    }
-
-    // Provider budget check
     const hasBudget = await checkProviderBudget(provider);
     if (!hasBudget) {
-      logger.fallback(requestId, 'budget_check', provider, 'daily_budget_exhausted', providers[providers.indexOf(provider) + 1]);
+      const next = providers[providers.indexOf(provider) + 1];
+      logger.fallback(requestId, 'budget_check', provider, 'daily_budget_exhausted', next);
       continue;
     }
 
     const start = Date.now();
     try {
-      const { text, tokens } = await callProvider(provider, system, user, requestId);
+      const { text, tokens } = await callProvider(provider, system, user);
       const latency = Date.now() - start;
 
-      // Track tokens asynchronously
       if (tokens > 0) {
         trackProviderTokens(provider, tokens).catch(() => {});
       }
@@ -155,20 +136,19 @@ async function callProvider(
   provider: AIProvider,
   system:   string,
   user:     string,
-  requestId: string,
 ): Promise<{ text: string; tokens: number }> {
   const messages = [
     { role: 'system' as const, content: system },
     { role: 'user'   as const, content: user },
   ];
 
-  // ── GROQ ──────────────────────────────────────────────────────────────────
+  // ── GROQ ───────────────────────────────────────────────────────────────────
   if (['groq_70b', 'groq_8b', 'groq_qwen', 'groq_27b', 'groq_120b'].includes(provider)) {
     const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
     const res  = await groq.chat.completions.create({
-      model:       MODELS[provider as AIProvider],
+      model:       MODELS[provider],
       messages,
-      max_tokens:  provider === 'groq_8b' ? 1000 : 2000,
+      max_tokens:  provider === 'groq_8b' ? 1200 : 2500,
       temperature: 0.1,
     });
     return {
@@ -177,50 +157,7 @@ async function callProvider(
     };
   }
 
-  // ── CEREBRAS ─────────────────────────────────────────────────────────────
-  if (provider === 'cerebras' || provider === 'cerebras_b') {
-    const client = new Cerebras({ apiKey: process.env.CEREBRAS_API_KEY! });
-    const res = await (client.chat.completions.create as Function)({
-      model:       MODELS[provider],
-      messages,
-      max_tokens:  2000,
-      temperature: 0.1,
-    });
-    return {
-      text:   (res as { choices: { message: { content: string } }[] }).choices[0]?.message?.content ?? '',
-      tokens: (res as { usage?: { total_tokens?: number } }).usage?.total_tokens ?? 0,
-    };
-  }
-
-  // ── SAMBANOVA ─────────────────────────────────────────────────────────────
-  if (['sn_verilog', 'sn_research', 'sn_reserve'].includes(provider)) {
-    if (provider === 'sn_reserve') {
-      logger.log({
-        request_id: requestId,
-        stage:      'model_call',
-        status:     'warn',
-        provider,
-        model:      MODELS[provider],
-        details:    { warning: 'sn_reserve has 3072 token output cap — truncation risk for Verilog' },
-      });
-    }
-    const client = new OpenAI({
-      baseURL: 'https://api.sambanova.ai/v1',
-      apiKey:  process.env.SAMBANOVA_API_KEY!,
-    });
-    const res = await client.chat.completions.create({
-      model:       MODELS[provider],
-      messages,
-      max_tokens:  provider === 'sn_verilog' ? 8000 : 2000,
-      temperature: 0.1,
-    });
-    return {
-      text:   res.choices[0]?.message?.content ?? '',
-      tokens: res.usage?.total_tokens ?? 0,
-    };
-  }
-
-  // ── GEMINI ────────────────────────────────────────────────────────────────
+  // ── GEMINI ─────────────────────────────────────────────────────────────────
   if (['gemini_p', 'gemini_f', 'gemini_lite'].includes(provider)) {
     const genAI  = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
     const model  = genAI.getGenerativeModel({ model: MODELS[provider] });
@@ -232,8 +169,8 @@ async function callProvider(
   throw new Error(`Unknown provider: ${provider}`);
 }
 
-// ── Vision-specific Gemini call (used by scan route) ────────────────────────
-const VISION_MODELS: AIProvider[] = ['gemini_p', 'gemini_f'];
+// ── Vision-specific Gemini call (used by scan route) ─────────────────────────
+const VISION_MODELS: AIProvider[] = ['gemini_p', 'gemini_f', 'gemini_lite'];
 
 export async function callGeminiVision(
   imageBase64: string,

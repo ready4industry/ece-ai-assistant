@@ -2,7 +2,8 @@
 // Protected by x-admin-secret header
 
 import { NextRequest, NextResponse } from 'next/server';
-import { GoogleGenerativeAI }        from '@google/generative-ai';
+import { embedText768 } from '@/lib/embeddings';
+import { requireFaculty }            from '@/lib/faculty-auth';
 import { supabase }                  from '@/lib/supabase';
 import { SYLLABUS }                  from '@/lib/syllabus-data';
 import { logger }                    from '@/lib/logger';
@@ -11,13 +12,14 @@ export async function POST(req: NextRequest) {
   const requestId = crypto.randomUUID();
 
   const adminSecret = req.headers.get('x-admin-secret');
-  if (!adminSecret || adminSecret !== process.env.ADMIN_SECRET) {
-    logger.log({ request_id: requestId, stage: 'admin_seed', status: 'warn', details: { reason: 'invalid_secret' } });
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const hasAdminSecret = Boolean(adminSecret && adminSecret === process.env.ADMIN_SECRET);
+  if (!hasAdminSecret) {
+    const auth = await requireFaculty(req);
+    if (!auth.ok) {
+      logger.log({ request_id: requestId, stage: 'admin_seed', status: 'warn', details: { reason: 'unauthorized_seed_attempt' } });
+      return auth.response;
+    }
   }
-
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model  = genAI.getGenerativeModel({ model: 'gemini-embedding-2' });
 
   const results = { success: 0, failed: 0, skipped: 0 };
   const errors: string[] = [];
@@ -38,7 +40,7 @@ export async function POST(req: NextRequest) {
 
       // Generate embedding from topic + description + keywords
       const embeddingInput = `${topic.topic}. ${topic.description}. Keywords: ${topic.keywords.join(', ')}.`;
-      const { embedding }  = await model.embedContent(embeddingInput);
+      const embeddingValues = await embedText768(embeddingInput);
 
       const { error } = await supabase.from('syllabus_topics').insert({
         year:           topic.year,
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
         keywords:       topic.keywords,
         complexity:     topic.complexity,
         co_po_mapping:  topic.co_po_mapping,
-        embedding:      embedding.values,
+        embedding:      embeddingValues,
       });
 
       if (error) {

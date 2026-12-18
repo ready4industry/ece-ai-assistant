@@ -31,12 +31,40 @@ export async function generateProbe(
   requestId:    string,
   imageContext?: boolean,
 ): Promise<{ probeText: string; templateUsed: string | null; probeId: string }> {
-  let probeText:    string;
+  let probeText    = '';
   let templateUsed: string | null = null;
 
-  try {
-    const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
-    const systemPrompt = `You are a Socratic pedagogy engine for ECE students.
+  // 1. Check for an active teacher-authored probe for this topic first
+  if (topicSlug) {
+    try {
+      const stage = Math.min(Math.max(attemptCount, 0), 2);
+      const { data: customProbes } = await supabase
+        .from('teacher_probes')
+        .select('id, intent, probe_text, attempt_stage')
+        .eq('topic_slug', topicSlug)
+        .eq('is_active', true)
+        .in('intent', [intent, 'any']);
+
+      if (customProbes && customProbes.length > 0) {
+        const ranked = [...customProbes].sort((a, b) => {
+          const scoreA = (a.intent === intent ? 4 : 0) + (a.attempt_stage === stage ? 2 : a.attempt_stage === 0 ? 1 : 0);
+          const scoreB = (b.intent === intent ? 4 : 0) + (b.attempt_stage === stage ? 2 : b.attempt_stage === 0 ? 1 : 0);
+          return scoreB - scoreA;
+        });
+        probeText    = ranked[0].probe_text;
+        templateUsed = `teacher_custom:${ranked[0].id}`;
+        logger.success(requestId, 'probe_generation', { method: 'teacher_custom', topic: topicSlug, custom_id: ranked[0].id });
+      }
+    } catch {
+      // Non-blocking: fall through to AI probe generator if teacher_probes isn't migrated yet
+    }
+  }
+
+  // 2. Otherwise generate via Groq Self-Ask (with static template fallback)
+  if (!probeText) {
+    try {
+      const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
+      const systemPrompt = `You are a Socratic pedagogy engine for ECE students.
 Task: Generate ONE probe question using Self-Ask decomposition.
 Break this into: "What single sub-question, if answered correctly, would reveal whether the student understands {{topic}}?"
 Constraints:
@@ -48,23 +76,24 @@ Constraints:
 - Prerequisite if confusion detected: ${prerequisite || 'none'}
 Return only the probe question, no preamble.`;
 
-    const userMsg = `Generate a Socratic probe for: ${intent.replace('_', ' ')} about ${topic}. Attempt #${attemptCount}.`;
+      const userMsg = `Generate a Socratic probe for: ${intent.replace('_', ' ')} about ${topic}. Attempt #${attemptCount}.`;
 
-    const res = await groq.chat.completions.create({
-      model:       MODELS.groq_27b,
-      messages:    [{ role: 'system', content: systemPrompt }, { role: 'user', content: userMsg }],
-      max_tokens:  100,
-      temperature: 0.3,
-    });
-    probeText = res.choices[0]?.message?.content?.trim() ?? '';
+      const res = await groq.chat.completions.create({
+        model:       MODELS.groq_27b,
+        messages:    [{ role: 'system', content: systemPrompt }, { role: 'user', content: userMsg }],
+        max_tokens:  100,
+        temperature: 0.3,
+      });
+      probeText = res.choices[0]?.message?.content?.trim() ?? '';
 
-    if (!probeText) throw new Error('Empty response from probe generator');
-    logger.success(requestId, 'probe_generation', { method: 'groq_qwen27b', topic });
-  } catch (err) {
-    // Fallback: static template (zero cost)
-    probeText    = selectProbeTemplate(intent, topic, prerequisite, attemptCount);
-    templateUsed = `${intent}_${attemptCount === 0 ? 'default' : attemptCount === 1 ? 'no_attempt' : 'repeat'}`;
-    logger.fallback(requestId, 'probe_generation', 'groq_27b', String(err), 'static_template');
+      if (!probeText) throw new Error('Empty response from probe generator');
+      logger.success(requestId, 'probe_generation', { method: 'groq_qwen27b', topic });
+    } catch (err) {
+      // Fallback: static template (zero cost)
+      probeText    = selectProbeTemplate(intent, topic, prerequisite, attemptCount);
+      templateUsed = `${intent}_${attemptCount === 0 ? 'default' : attemptCount === 1 ? 'no_attempt' : 'repeat'}`;
+      logger.fallback(requestId, 'probe_generation', 'groq_27b', String(err), 'static_template');
+    }
   }
 
   // Write probe to DB
@@ -188,7 +217,7 @@ async function handleIrrelevantGenuine(
   try {
     const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
     await groq.chat.completions.create({
-      model:       MODELS.groq_8b,
+      model:       MODELS.groq_qwen,
       messages: [{
         role:    'user',
         content: `Student answer to ECE probe: "${answer}". Topic: ${topic}. Write ONE encouraging sentence that acknowledges what they said and redirects to the topic. Max 20 words.`,

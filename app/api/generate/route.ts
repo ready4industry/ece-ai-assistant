@@ -13,6 +13,8 @@ import { getPrompt, type PromptMode } from '@/lib/prompts';
 import { generate }        from '@/lib/ai-router';
 import { extractAndVerifyMisconception } from '@/lib/misconception-extractor';
 import { logger, persistError } from '@/lib/logger';
+import { isInSyllabus, outOfScopeMessage, scopeInstruction } from '@/lib/syllabus-scope';
+import { getYearTopics }   from '@/lib/syllabus-topics';
 import type { GenerateRequest } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
@@ -60,6 +62,17 @@ export async function POST(req: NextRequest) {
 
   userYear = year as 1 | 2 | 3 | 4;
   const sessionId = session_id ?? `${userId}-${Date.now()}`;
+
+  // ── Syllabus boundary: refuse before any AI call or DB write ─────────────────
+  const yearTopics = await getYearTopics(userYear);
+  if (!isInSyllabus(query, yearTopics)) {
+    logger.log({ request_id: requestId, stage: 'api_generate', status: 'warn', details: { step: 'out_of_syllabus', year: userYear } });
+    return NextResponse.json({
+      type:     'answer',
+      text:     outOfScopeMessage(userYear, yearTopics),
+      query_id: null,
+    });
+  }
 
   // ── Fetch user from DB ────────────────────────────────────────────────────────
   const { data: dbUser } = await supabase
@@ -123,7 +136,7 @@ export async function POST(req: NextRequest) {
     const routeMode = ((['code','error','concept','verilog','project','research'] as string[]).includes(mode) ? mode : 'concept') as import('@/lib/types').QueryMode;
     aiResult = await generate(
       routeMode,
-      promptResult.system,
+      promptResult.system + scopeInstruction(userYear, yearTopics),
       promptResult.user,
       requestId,
       userYear,

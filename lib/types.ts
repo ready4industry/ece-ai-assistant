@@ -7,21 +7,16 @@ export type QueryMode      = 'code' | 'error' | 'concept' | 'verilog' | 'project
 export type ScanMode       = 'circuit' | 'waveform' | 'logic_diagram' | 'pcb' | 'observation';
 export type YearOfStudy    = 1 | 2 | 3 | 4;
 
-// 13 provider keys — Live Model Verification §10 Step 2
+// Active working provider keys (Groq + Google Gemini)
 export type AIProvider =
-  | 'groq_70b'    // llama-3.3-70b-versatile
-  | 'groq_8b'     // llama-3.1-8b-instant
-  | 'groq_qwen'   // qwen/qwen3-32b
-  | 'groq_27b'    // qwen/qwen3.6-27b
+  | 'groq_70b'    // openai/gpt-oss-120b
+  | 'groq_8b'     // openai/gpt-oss-20b
+  | 'groq_qwen'   // qwen/qwen3.8-27b
+  | 'groq_27b'    // qwen/qwen3.8-27b
   | 'groq_120b'   // openai/gpt-oss-120b
-  | 'cerebras'    // gpt-oss-120b
-  | 'cerebras_b'  // zai-glm-4.7
-  | 'sn_verilog'  // gpt-oss-120b on SambaNova
-  | 'sn_research' // DeepSeek-V3.1
-  | 'sn_reserve'  // Meta-Llama-3.3-70B-Instruct (3K out — last resort)
-  | 'gemini_p'    // gemini-3.5-flash
-  | 'gemini_f'    // gemini-2.5-flash
-  | 'gemini_lite'; // gemini-3.1-flash-lite
+  | 'gemini_p'    // gemini-3.6-flash
+  | 'gemini_f'    // gemini-3.5-flash
+  | 'gemini_lite'; // gemini-3.5-flash-lite
 
 export type IntentType =
   | 'definition' | 'code_request' | 'error_analysis' | 'concept_explanation'

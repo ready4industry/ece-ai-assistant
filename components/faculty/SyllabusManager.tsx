@@ -4,60 +4,233 @@ import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/components/AuthProvider';
 import { SYLLABUS } from '@/lib/syllabus-data';
 
-type TopicStatus = 'not_seeded' | 'seeded';
-
 interface TopicRow {
-  slug:       string;
-  topic:      string;
-  year:       number;
-  subject:    string;
-  complexity: number;
-  co_po:      string[];
-  status:     TopicStatus;
+  slug:          string;
+  topic:         string;
+  year:          number;
+  semester:      number;
+  subject:       string;
+  description:   string;
+  prerequisites: string[];
+  keywords:      string[];
+  complexity:    number;
+  co_po:         string[];
+}
+
+interface TopicFormState {
+  topic:         string;
+  subject_label: string;
+  year:          number;
+  semester:      number;
+  complexity:    number;
+  description:   string;
+  keywords:      string;
+  prerequisites: string;
+  co_po_mapping: string;
+}
+
+const EMPTY_FORM: TopicFormState = {
+  topic: '',
+  subject_label: '',
+  year: 1,
+  semester: 1,
+  complexity: 5,
+  description: '',
+  keywords: '',
+  prerequisites: '',
+  co_po_mapping: '',
+};
+
+function splitCsv(val: string): string[] {
+  return val.split(',').map(s => s.trim()).filter(Boolean);
 }
 
 export function SyllabusManager() {
-  const { user }    = useAuth();
+  const { user } = useAuth();
+  const [dbTopics,   setDbTopics]   = useState<TopicRow[]>([]);
+  const [fromDb,     setFromDb]     = useState(false);
+  const [loading,    setLoading]    = useState(true);
   const [yearFilter, setYearFilter] = useState<number | null>(null);
-  const [seeding,    setSeeding]    = useState(false);
-  const [seedResult, setSeedResult] = useState<string | null>(null);
   const [search,     setSearch]     = useState('');
+  const [seeding,    setSeeding]    = useState(false);
+  const [statusMsg,  setStatusMsg]  = useState<string | null>(null);
 
-  const topics: TopicRow[] = SYLLABUS
+  const [showForm,   setShowForm]   = useState(false);
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [form,       setForm]       = useState<TopicFormState>(EMPTY_FORM);
+  const [saving,     setSaving]     = useState(false);
+
+  const loadSyllabus = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    try {
+      const token = await user.getIdToken();
+      const res   = await fetch('/api/faculty/syllabus', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const rows = (data.topics ?? []) as Array<{
+          topic_slug: string; topic: string; year: number; semester: number;
+          subject_label: string; description?: string; prerequisites?: string[];
+          keywords?: string[]; complexity?: number; co_po_mapping?: string[];
+        }>;
+        if (rows.length > 0) {
+          setFromDb(true);
+          setDbTopics(rows.map(r => ({
+            slug:          r.topic_slug,
+            topic:         r.topic,
+            year:          r.year,
+            semester:      r.semester,
+            subject:       r.subject_label,
+            description:   r.description ?? '',
+            prerequisites: r.prerequisites ?? [],
+            keywords:      r.keywords ?? [],
+            complexity:    r.complexity ?? 5,
+            co_po:         r.co_po_mapping ?? [],
+          })));
+          setLoading(false);
+          return;
+        }
+      }
+    } catch {
+      // Fall back to static preview below
+    }
+    setFromDb(false);
+    setDbTopics(SYLLABUS.map(t => ({
+      slug:          t.topic_slug,
+      topic:         t.topic,
+      year:          t.year,
+      semester:      t.semester,
+      subject:       t.subject_label,
+      description:   t.description,
+      prerequisites: t.prerequisites,
+      keywords:      t.keywords,
+      complexity:    t.complexity,
+      co_po:         t.co_po_mapping ?? [],
+    })));
+    setLoading(false);
+  }, [user]);
+
+  useEffect(() => { loadSyllabus(); }, [loadSyllabus]);
+
+  async function handleSeedAll() {
+    if (!user) return;
+    setSeeding(true);
+    setStatusMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const res   = await fetch('/api/admin/seed-syllabus', {
+        method:  'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMsg(data.error ?? 'Seeding failed.');
+      } else {
+        setStatusMsg(`Synced ${data.success}/${data.total} default topics (${data.skipped} already present, ${data.failed} failed).`);
+        await loadSyllabus();
+      }
+    } catch {
+      setStatusMsg('Seeding failed — check Gemini API key and database connection.');
+    } finally {
+      setSeeding(false);
+    }
+  }
+
+  function openNewForm() {
+    setEditingSlug(null);
+    setForm(EMPTY_FORM);
+    setShowForm(true);
+    setStatusMsg(null);
+  }
+
+  function openEditForm(t: TopicRow) {
+    setEditingSlug(t.slug);
+    setForm({
+      topic:         t.topic,
+      subject_label: t.subject,
+      year:          t.year,
+      semester:      t.semester,
+      complexity:    t.complexity,
+      description:   t.description,
+      keywords:      t.keywords.join(', '),
+      prerequisites: t.prerequisites.join(', '),
+      co_po_mapping: t.co_po.join(', '),
+    });
+    setShowForm(true);
+    setStatusMsg(null);
+  }
+
+  async function handleSaveTopic(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !form.topic.trim() || !form.subject_label.trim()) return;
+    setSaving(true);
+    setStatusMsg(null);
+    try {
+      const token   = await user.getIdToken();
+      const method  = editingSlug ? 'PATCH' : 'POST';
+      const payload = {
+        ...(editingSlug ? { topic_slug: editingSlug } : {}),
+        topic:         form.topic.trim(),
+        subject_label: form.subject_label.trim(),
+        year:          Number(form.year),
+        semester:      Number(form.semester),
+        complexity:    Number(form.complexity),
+        description:   form.description.trim(),
+        keywords:      splitCsv(form.keywords),
+        prerequisites: splitCsv(form.prerequisites),
+        co_po_mapping: splitCsv(form.co_po_mapping),
+      };
+      const res = await fetch('/api/faculty/syllabus', {
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body:    JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMsg(data.error ?? 'Failed to save topic.');
+      } else {
+        setStatusMsg(`${editingSlug ? 'Updated' : 'Added'} "${data.topic.topic}"${data.embedded ? ' with vector embedding.' : '.'}`);
+        setShowForm(false);
+        setEditingSlug(null);
+        await loadSyllabus();
+      }
+    } catch {
+      setStatusMsg('Network error saving topic.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteTopic(slug: string, name: string) {
+    if (!user) return;
+    setStatusMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const res   = await fetch(`/api/faculty/syllabus?topic_slug=${encodeURIComponent(slug)}`, {
+        method:  'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setStatusMsg(`Removed "${name}" from syllabus.`);
+        await loadSyllabus();
+      } else {
+        const data = await res.json();
+        setStatusMsg(data.error ?? 'Failed to delete topic.');
+      }
+    } catch {
+      setStatusMsg('Network error deleting topic.');
+    }
+  }
+
+  const topics = dbTopics
     .filter(t => !yearFilter || t.year === yearFilter)
     .filter(t =>
       !search ||
       t.topic.toLowerCase().includes(search.toLowerCase()) ||
       t.subject.toLowerCase().includes(search.toLowerCase())
-    )
-    .map(t => ({
-      slug:       t.topic_slug,
-      topic:      t.topic,
-      year:       t.year,
-      subject:    t.subject_label,
-      complexity: t.complexity,
-      co_po:      t.co_po_mapping ?? [],
-      status:     'not_seeded',
-    }));
-
-  async function handleSeedAll() {
-    if (!user) return;
-    setSeeding(true);
-    setSeedResult(null);
-    try {
-      const adminSecret = process.env.NEXT_PUBLIC_ADMIN_SECRET ?? '';
-      const res   = await fetch('/api/admin/seed-syllabus', {
-        method:  'POST',
-        headers: { 'x-admin-secret': adminSecret },
-      });
-      const data  = await res.json();
-      setSeedResult(`Seeded ${data.success}/${data.total} topics. Skipped: ${data.skipped}. Failed: ${data.failed}.`);
-    } catch {
-      setSeedResult('Seeding failed — check admin secret and Gemini API key.');
-    } finally {
-      setSeeding(false);
-    }
-  }
+    );
 
   const COMPLEXITY_COLORS: Record<number, string> = {
     1: 'bg-green-100 text-green-700', 2: 'bg-green-100 text-green-700',
@@ -70,18 +243,119 @@ export function SyllabusManager() {
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-5">
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <h2 className="text-base font-semibold text-on-surface">Syllabus Manager — 62 Topics</h2>
-        <button
-          onClick={handleSeedAll}
-          disabled={seeding}
-          className="px-4 py-2 bg-primary text-on-primary rounded-lg text-sm font-medium disabled:opacity-40 hover:bg-primary/90 transition-colors"
-        >
-          {seeding ? 'Seeding embeddings…' : 'Seed All Embeddings'}
-        </button>
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-on-surface">Syllabus Manager — {dbTopics.length} Topics</h2>
+            <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${fromDb ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-800'}`}>
+              {fromDb ? 'Live Curriculum DB' : 'Default Preview (Not Seeded)'}
+            </span>
+          </div>
+          <p className="text-xs text-on-surface-variant mt-0.5">
+            Add, edit, or remove topics directly from your faculty login—changes take effect immediately for student AI routing.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={openNewForm}
+            className="px-4 py-2 bg-secondary-container text-on-secondary-container rounded-lg text-sm font-semibold hover:opacity-90 transition-opacity"
+          >
+            + Add Topic
+          </button>
+          <button
+            onClick={handleSeedAll}
+            disabled={seeding}
+            className="px-4 py-2 bg-primary text-on-primary rounded-lg text-sm font-medium disabled:opacity-40 hover:bg-primary/90 transition-colors"
+          >
+            {seeding ? 'Seeding embeddings…' : 'Sync Default Topics'}
+          </button>
+        </div>
       </div>
 
-      {seedResult && (
-        <div className="bg-surface-container rounded-lg px-4 py-2.5 text-sm text-on-surface">{seedResult}</div>
+      {statusMsg && (
+        <div className="bg-surface-container border border-primary/20 rounded-lg px-4 py-2.5 text-sm text-on-surface">{statusMsg}</div>
+      )}
+
+      {/* Create / Edit Topic Form */}
+      {showForm && (
+        <form onSubmit={handleSaveTopic} className="bg-surface rounded-xl border border-primary/25 p-5 space-y-4 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-primary">
+              {editingSlug ? `Edit Topic (${editingSlug})` : 'Add New Syllabus Topic'}
+            </h3>
+            <button type="button" onClick={() => setShowForm(false)} className="text-xs text-on-surface-variant hover:underline">Cancel</button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="sm:col-span-2">
+              <label className="text-xs font-medium text-on-surface-variant block mb-1">Topic Title *</label>
+              <input required type="text" value={form.topic} onChange={e => setForm(f => ({ ...f, topic: e.target.value }))}
+                placeholder="e.g. MOSFET Small-Signal Model"
+                className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-on-surface-variant block mb-1">Subject Name *</label>
+              <input required type="text" value={form.subject_label} onChange={e => setForm(f => ({ ...f, subject_label: e.target.value }))}
+                placeholder="e.g. Analog Electronics"
+                className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="text-xs font-medium text-on-surface-variant block mb-1">Year</label>
+                <select value={form.year} onChange={e => setForm(f => ({ ...f, year: Number(e.target.value) }))}
+                  className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-2 py-2 text-sm">
+                  {[1,2,3,4].map(y => <option key={y} value={y}>Y{y}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-on-surface-variant block mb-1">Sem</label>
+                <select value={form.semester} onChange={e => setForm(f => ({ ...f, semester: Number(e.target.value) }))}
+                  className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-2 py-2 text-sm">
+                  {[1,2,3,4,5,6,7,8].map(s => <option key={s} value={s}>S{s}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-on-surface-variant block mb-1">Level</label>
+                <input type="number" min={1} max={10} value={form.complexity}
+                  onChange={e => setForm(f => ({ ...f, complexity: Number(e.target.value) }))}
+                  className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-2 py-2 text-sm" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-on-surface-variant block mb-1">Description</label>
+            <input type="text" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+              placeholder="Brief summary of concepts covered"
+              className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs font-medium text-on-surface-variant block mb-1">Keywords (comma-separated)</label>
+              <input type="text" value={form.keywords} onChange={e => setForm(f => ({ ...f, keywords: e.target.value }))}
+                placeholder="mosfet, gm, small signal, hybrid pi"
+                className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-on-surface-variant block mb-1">Prerequisites (slugs, comma-separated)</label>
+              <input type="text" value={form.prerequisites} onChange={e => setForm(f => ({ ...f, prerequisites: e.target.value }))}
+                placeholder="pn_junction_diode, bjt_dc_biasing"
+                className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-on-surface-variant block mb-1">CO-PO Mapping (comma-separated)</label>
+              <input type="text" value={form.co_po_mapping} onChange={e => setForm(f => ({ ...f, co_po_mapping: e.target.value }))}
+                placeholder="CO2-PO1, CO3-PO3"
+                className="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 rounded-lg border border-outline-variant text-sm">Cancel</button>
+            <button type="submit" disabled={saving} className="px-5 py-2 bg-primary text-on-primary rounded-lg text-sm font-medium disabled:opacity-40">
+              {saving ? 'Saving…' : editingSlug ? 'Save Changes' : 'Save Topic'}
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Filters */}
@@ -112,7 +386,7 @@ export function SyllabusManager() {
         </div>
       </div>
 
-      <p className="text-xs text-on-surface-variant">{topics.length} topics</p>
+      <p className="text-xs text-on-surface-variant">{loading ? 'Loading curriculum…' : `${topics.length} topics`}</p>
 
       {/* Table */}
       <div className="bg-surface rounded-xl border border-outline-variant overflow-hidden">
@@ -125,6 +399,7 @@ export function SyllabusManager() {
                 <th className="text-center px-4 py-3 text-xs font-semibold text-on-surface-variant">Year</th>
                 <th className="text-center px-4 py-3 text-xs font-semibold text-on-surface-variant">Complexity</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-on-surface-variant">CO-PO</th>
+                <th className="text-right px-4 py-3 text-xs font-semibold text-on-surface-variant">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
@@ -153,6 +428,22 @@ export function SyllabusManager() {
                         </span>
                       ))}
                     </div>
+                  </td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                    {fromDb ? (
+                      <>
+                        <button onClick={() => openEditForm(t)} className="text-xs font-medium text-primary hover:underline">
+                          Edit
+                        </button>
+                        <button onClick={() => handleDeleteTopic(t.slug, t.topic)} className="text-xs font-medium text-red-600 hover:underline">
+                          Delete
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-xs text-on-surface-variant" title="Click Sync Default Topics first to edit or delete">
+                        Sync to edit
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}
